@@ -13,14 +13,23 @@ on:
         description: The version of the project.
         required: true
         type: string
+    # Pull requests from forks get no repository secrets. For them, the development image comes from the
+    # development-image artifact that build-image.yml uploads, rather than from Docker Hub.
     secrets:
       DOCKERHUB_USERNAME:
-        required: true
+        required: false
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
 
 env:
   DOCKER_REGISTRY_PATH: openspacecollective
+  IMAGE_TAG: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
+  FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+# Steps run in the development container that start-development-container starts, unless they set another shell.
+defaults:
+  run:
+    shell: docker exec ostk-development bash --noprofile --norc -eo pipefail {0}
 
 jobs:
   build-package-cpp:
@@ -34,29 +43,34 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.architecture.runner }}
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+    env:
+      # arm64 packages are built on main and for releases only.
+      BUILD: ${{ matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published') }}
+      ARTIFACT_NAME: ${{ format('cpp-package-{0}', matrix.architecture.platform == 'linux/arm64' && 'linux-arm64' || 'linux-amd64') }}
     steps:
+      - name: Start Development Container
+        if: env.BUILD == 'true'
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build C++ Package
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
+        if: env.BUILD == 'true'
         run: cd /app && make _build-package-cpp
-      - name: Format artifact name
-        id: format-artifact-name
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
+      - name: Copy C++ Package
+        if: env.BUILD == 'true'
+        shell: bash
         run: |
-          artifact_name=$(echo "${{ matrix.architecture.platform }}" | tr / -)
-          echo "ARTIFACT_NAME=${artifact_name}" >> $GITHUB_OUTPUT
+          mkdir -p "${RUNNER_TEMP}/packages"
+          docker cp ostk-development:/app/packages/cpp/. "${RUNNER_TEMP}/packages/cpp/"
       - name: Upload C++ Package
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
-        env:
-          ARTIFACT_NAME: ${{ steps.format-artifact-name.outputs.ARTIFACT_NAME }}
+        if: env.BUILD == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: cpp-package-${{ env.ARTIFACT_NAME }}
-          path: /app/packages/cpp/
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/packages/cpp/
 
   build-package-python:
     name: Build Python Package
@@ -69,47 +83,58 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.architecture.runner }}
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
+    env:
+      # arm64 packages are built on main and for releases only.
+      BUILD: ${{ matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published') }}
+      ARTIFACT_NAME: ${{ format('python-package-{0}', matrix.architecture.platform == 'linux/arm64' && 'linux-arm64' || 'linux-amd64') }}
     steps:
+      - name: Start Development Container
+        if: env.BUILD == 'true'
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build Python Package
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
+        if: env.BUILD == 'true'
         run: cd /app && make _build-package-python
-      - name: Format artifact name
-        id: format-artifact-name
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
+      - name: Copy Python Package
+        if: env.BUILD == 'true'
+        shell: bash
         run: |
-          artifact_name=$(echo "${{ matrix.architecture.platform }}" | tr / -)
-          echo "ARTIFACT_NAME=${artifact_name}" >> $GITHUB_OUTPUT
+          mkdir -p "${RUNNER_TEMP}/packages"
+          docker cp ostk-development:/app/packages/python/. "${RUNNER_TEMP}/packages/python/"
       - name: Upload Python Package
-        if: matrix.architecture.platform != 'linux/arm64' || github.ref == 'refs/heads/main' || (github.event_name == 'release' && github.event.action == 'published')
-        env:
-          ARTIFACT_NAME: ${{ steps.format-artifact-name.outputs.ARTIFACT_NAME }}
+        if: env.BUILD == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: python-package-${{ env.ARTIFACT_NAME }}
-          path: /app/packages/python/
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/packages/python/
 
   build-documentation:
     name: Build Documentation
     runs-on: ubuntu-24.04
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build Documentation
+        shell: docker exec --env CESIUM_TOKEN ostk-development bash --noprofile --norc -eo pipefail {0}
         run: cd /app && make _build-documentation
         env:
           CESIUM_TOKEN: ${{ secrets.CESIUM_TOKEN }}
       - name: Tar files
         run: cd /app && tar -cvf docs.tar.gz docs/
+      - name: Copy Documentation
+        shell: bash
+        run: docker cp ostk-development:/app/docs.tar.gz "${RUNNER_TEMP}/docs.tar.gz"
       - name: Upload Documentation
         uses: actions/upload-artifact@v6
         with:
           name: docs
-          path: /app/docs.tar.gz
+          path: ${{ runner.temp }}/docs.tar.gz

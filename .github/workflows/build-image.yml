@@ -23,27 +23,27 @@ on:
         default: root-user
         required: false
         type: string
+    # Pull requests from forks get no repository secrets. For them, the image is uploaded as the development-image
+    # artifact rather than pushed, and test.yml and build-packages.yml load it from there.
     secrets:
       DOCKERHUB_USERNAME:
-        required: true
+        required: false
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
 
 env:
   DOCKER_REGISTRY_PATH: openspacecollective
   IMAGE_NAME: openspacecollective/${{ inputs.project_name }}-development
   IMAGE_TAG: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
+  FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
 
 jobs:
   build-image-development:
     name: Build Development Image
     strategy:
       matrix:
-        architecture:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # The tests run on amd64 only, so a fork's image is built for amd64 only.
+        architecture: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '[{"platform":"linux/amd64","runner":"ubuntu-24.04"}]' || '[{"platform":"linux/amd64","runner":"ubuntu-24.04"},{"platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]') }}
     runs-on: ${{ matrix.architecture.runner }}
     steps:
       - name: Checkout Repository
@@ -54,12 +54,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: Login to DockerHub
+        if: env.FROM_FORK != 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build Development Image
         id: build
+        if: env.FROM_FORK != 'true'
         uses: docker/build-push-action@v7
         with:
           tags: ${{ env.IMAGE_NAME }}
@@ -77,17 +79,20 @@ jobs:
           outputs: type=image,push-by-digest=true,name-canonical=true,push=${{ inputs.push }}
 
       - name: Export Digest
+        if: env.FROM_FORK != 'true'
         run: |
           mkdir -p ${{ runner.temp }}/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Prepare Artifact Path
+        if: env.FROM_FORK != 'true'
         run: |
           platform=${{ matrix.architecture.platform }}
           echo "PLATFORM_PATH=${platform//\//-}" >> $GITHUB_ENV
 
       - name: Upload Digest
+        if: env.FROM_FORK != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: digests-${{ env.PLATFORM_PATH }}
@@ -95,8 +100,41 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # The fork's build reads the cache of the base repository but does not write to it, so that it cannot evict the
+      # base repository's entries.
+      - name: Build Development Image (Fork)
+        if: env.FROM_FORK == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          tags: ${{ env.IMAGE_TAG }}
+          context: .
+          file: ./docker/development/Dockerfile
+          build-args: |
+            BASE_IMAGE_SYSTEM=debian
+            VERSION=${{ inputs.project_version }}
+            TARGETPLATFORM=${{ matrix.architecture.platform }}
+          cache-from: type=gha,scope=${{ matrix.architecture.platform }}
+          target: ${{ inputs.target }}
+          platforms: ${{ matrix.architecture.platform }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+
+      - name: Compress Development Image (Fork)
+        if: env.FROM_FORK == 'true'
+        run: zstd -T0 --rm "${{ runner.temp }}/image.tar" -o "${{ runner.temp }}/image.tar.zst"
+
+      - name: Upload Development Image (Fork)
+        if: env.FROM_FORK == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: development-image
+          path: ${{ runner.temp }}/image.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   merge-manifests:
     name: Merge Image Manifests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     needs:
       - build-image-development
