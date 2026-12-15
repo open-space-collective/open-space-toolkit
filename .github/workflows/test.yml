@@ -13,70 +13,91 @@ on:
         description: The version of the project.
         required: true
         type: string
+    # Pull requests from forks get no repository secrets. For them, the development image comes from the
+    # development-image artifact that build-image.yml uploads, rather than from Docker Hub.
     secrets:
       DOCKERHUB_USERNAME:
-        required: true
+        required: false
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
 
 env:
   DOCKER_REGISTRY_PATH: openspacecollective
+  IMAGE_TAG: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
+  FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+# Steps run in the development container that start-development-container starts, unless they set another shell.
+defaults:
+  run:
+    shell: docker exec ostk-development bash --noprofile --norc -eo pipefail {0}
 
 jobs:
   format-check-cpp:
     name: Check C++ Format
     runs-on: ubuntu-24.04
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Check C++ Format
         run: ostk-check-format-cpp
 
   format-check-python:
     name: Check Python Format
     runs-on: ubuntu-24.04
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Check Python Format
         run: ostk-check-format-python
 
   test-cpp:
     name: Run C++ Unit Tests
     runs-on: ubuntu-24.04
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - uses: actions/checkout@v6 # Required for codecov
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build C++ Tests
         run: cd /app && make _build-test-cpp
       - name: Run C++ Unit Tests With Coverage
         run: cd /app/build && make coverage
-      - uses: actions/checkout@v6 # Required for codecov
+      - name: Copy Coverage Results
+        shell: bash
+        run: docker cp ostk-development:/app/build/coverage.info "${RUNNER_TEMP}/coverage.info"
+      # Without a token (pull requests from forks), codecov-action uploads tokenless, which public repositories allow.
       - name: Upload Coverage Results
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: /app/build/coverage.info
+          files: ${{ runner.temp }}/coverage.info
           fail_ci_if_error: true
 
   test-python:
     name: Run Python Unit Tests
     runs-on: ubuntu-24.04
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build Python Tests
         run: cd /app && make _build-test-python
       - name: Run Python Unit Tests
@@ -90,22 +111,28 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    container:
-      image: openspacecollective/${{ inputs.project_name }}-development:${{ inputs.project_version }}
-      credentials:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: Start Development Container
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        with:
+          image: ${{ env.IMAGE_TAG }}
+          from-artifact: ${{ env.FROM_FORK }}
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Check ABI Compatibility
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
-        shell: bash
+        # The workspace is mounted at /workspace. docker exec passes on only the variables it is given.
+        shell: >-
+          docker exec --workdir /workspace
+          --env BASE_SHA --env PR_NUMBER --env GITHUB_TOKEN --env GITHUB_API_URL --env GITHUB_REPOSITORY
+          ostk-development bash --noprofile --norc -eo pipefail {0}
         run: |
           # Development images built from a base image older than ostk-check-abi cannot run the check.
           if ! command -v ostk-check-abi > /dev/null; then

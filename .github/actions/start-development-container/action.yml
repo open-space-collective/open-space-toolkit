@@ -1,0 +1,73 @@
+# Apache License 2.0
+
+name: Start Development Container
+description: >
+  Gets the project's development image and starts it as a container named ostk-development. Steps run inside it with
+  `shell: docker exec ostk-development bash --noprofile --norc -eo pipefail {0}`. The job's workspace is mounted at
+  /workspace, and the runner's temporary directory at its own path, which is where GitHub writes each step's script.
+
+  Pull requests from forks get no repository secrets, so build-image.yml cannot push their image to Docker Hub. It
+  uploads it as the development-image artifact instead, and from-artifact loads it from there.
+
+inputs:
+  image:
+    description: The development image, with its tag.
+    required: true
+  from-artifact:
+    description: Load the image from the development-image artifact instead of pulling it from Docker Hub.
+    required: false
+    default: "false"
+  dockerhub-username:
+    description: The Docker Hub user to pull as. Leave empty to pull anonymously.
+    required: false
+    default: ""
+  dockerhub-token:
+    description: The Docker Hub token to pull with. Leave empty to pull anonymously.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Login to DockerHub
+      if: inputs.from-artifact != 'true' && inputs.dockerhub-token != ''
+      uses: docker/login-action@v4
+      with:
+        username: ${{ inputs.dockerhub-username }}
+        password: ${{ inputs.dockerhub-token }}
+
+    - name: Download Development Image
+      if: inputs.from-artifact == 'true'
+      uses: actions/download-artifact@v8
+      with:
+        name: development-image
+        path: ${{ runner.temp }}/development-image
+
+    - name: Get Development Image
+      shell: bash
+      env:
+        FROM_ARTIFACT: ${{ inputs.from-artifact }}
+        IMAGE: ${{ inputs.image }}
+      run: |
+        if [[ "${FROM_ARTIFACT}" == "true" ]]; then
+          zstd --decompress --stdout "${RUNNER_TEMP}/development-image/image.tar.zst" | docker load
+          rm -rf "${RUNNER_TEMP}/development-image"
+        else
+          docker pull "${IMAGE}"
+        fi
+
+    - name: Start Development Container
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        docker run \
+          --detach \
+          --name ostk-development \
+          --entrypoint sleep \
+          --env CI=true \
+          --env GITHUB_ACTIONS=true \
+          --volume "${GITHUB_WORKSPACE}:/workspace" \
+          --volume "${RUNNER_TEMP}:${RUNNER_TEMP}" \
+          "${IMAGE}" \
+          infinity
