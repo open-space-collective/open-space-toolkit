@@ -50,7 +50,7 @@ jobs:
     steps:
       - name: Start Development Container
         if: env.BUILD == 'true'
-        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@ci/fork-pull-requests-test
         with:
           image: ${{ env.IMAGE_TAG }}
           from-artifact: ${{ env.FROM_FORK }}
@@ -90,7 +90,7 @@ jobs:
     steps:
       - name: Start Development Container
         if: env.BUILD == 'true'
-        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@ci/fork-pull-requests-test
         with:
           image: ${{ env.IMAGE_TAG }}
           from-artifact: ${{ env.FROM_FORK }}
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Start Development Container
-        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@main
+        uses: open-space-collective/open-space-toolkit/.github/actions/start-development-container@ci/fork-pull-requests-test
         with:
           image: ${{ env.IMAGE_TAG }}
           from-artifact: ${{ env.FROM_FORK }}
